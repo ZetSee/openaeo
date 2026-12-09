@@ -1,4 +1,4 @@
-"""Fixture checks for the three scripts. Run: python3 -I tests/test_scripts.py"""
+"""Fixture checks for the two scripts. Run: python3 -I tests/test_scripts.py"""
 import http.server
 import json
 import os
@@ -13,28 +13,30 @@ import site_check as sc  # noqa: E402
 
 # 5. crawl order: key pages first, boilerplate last, one per section in turn
 urls = ["https://x.io/terms", "https://x.io/privacy", "https://x.io/legal/dpa", "https://x.io/careers",
-        "https://x.io/our-team", "https://x.io/about", "https://x.io/security", "https://x.io/cookies",
-        "https://x.io/customers/acme", "https://x.io/blog/a-long-post", "https://x.io/blog/b",
-        "https://x.io/docs/start", "https://x.io/pricing", "https://x.io/x-vs-y", "https://x.io/alternatives/foo",
-        "https://x.io/product/sso", "https://x.io/changelog"]
+        "https://x.io/our-team", "https://x.io/cart", "https://x.io/security", "https://x.io/cookies",
+        "https://x.io/pages/wholesale-terms", "https://x.io/blogs/news/a-long-post", "https://x.io/blogs/b",
+        "https://x.io/collections/gifts", "https://x.io/products/jar", "https://x.io/x-vs-y", "https://x.io/pages/about",
+        "https://x.io/recipes/biscuits", "https://x.io/changelog"]
 order = sc.crawl_order(urls)
 print("crawl order:", [u.removeprefix("https://x.io") for u in order])
-assert order.index("https://x.io/pricing") < order.index("https://x.io/terms")
-assert all(order.index(k) < 9 for k in ["https://x.io/pricing", "https://x.io/blog/b", "https://x.io/docs/start",
-                                        "https://x.io/x-vs-y", "https://x.io/product/sso"])
+assert order.index("https://x.io/products/jar") < order.index("https://x.io/terms")
+assert all(order.index(k) < 9 for k in ["https://x.io/products/jar", "https://x.io/blogs/b", "https://x.io/collections/gifts",
+                                        "https://x.io/x-vs-y", "https://x.io/recipes/biscuits"])
 assert set(order[-8:]) == {u for u in urls if sc.BOILERPLATE.search(u.removeprefix("https://x.io"))}
 
 # 6. key paths and subdomains
-robots = "User-agent: *\nDisallow: /docs\n\nUser-agent: GPTBot\nDisallow: /\n"
-b = sc.check_robots(sc.robots_rules(robots), ["/", "/blog/", "/docs/", "/pricing"])
+robots = "User-agent: *\nDisallow: /collections\n\nUser-agent: GPTBot\nDisallow: /\n"
+b = sc.check_robots(sc.robots_rules(robots), ["/", "/products/", "/collections/", "/blogs/"])
 print("blocked:", {k: v for k, v in b.items() if v})
-assert b["OAI-SearchBot"] == ["/docs/"] and b["GPTBot"] == ["/", "/blog/", "/docs/", "/pricing"]
+assert b["OAI-SearchBot"] == ["/collections/"] and b["GPTBot"] == ["/", "/products/", "/collections/", "/blogs/"]
 probs = sc.robots_problems("The site's", b)
-assert any("Googlebot" in p and "/docs/" in p for p in probs) and not any(p.startswith("The site's robots.txt blocks GPTBot") for p in probs)
+assert any("Googlebot" in p and "/collections/" in p for p in probs) and not any(p.startswith("The site's robots.txt blocks GPTBot") for p in probs)
 assert any("Google-Extended" in p and "Gemini" in p for p in probs)
-hosts = sc.related_hosts("www.x.io", ["https://docs.x.io/a", "https://blog.x.io/", "https://docs.other.io/", "https://app.x.io/"])
+hosts = sc.related_hosts("www.x.io", ["https://shop.x.io/a", "https://blog.x.io/", "https://shop.other.io/", "https://app.x.io/"])
 print("subdomains:", hosts)
-assert hosts == ["blog.x.io", "docs.x.io"]
+assert hosts == ["blog.x.io", "shop.x.io"]
+assert sc.detect_platform('<script src="https://cdn.shopify.com/s/files/x.js"></script>') == "shopify"
+assert sc.PRODUCT_PATH.search("/products/raw-honey") and not sc.PRODUCT_PATH.search("/collections/all")
 
 # 7. new user agents
 for t in ["Googlebot", "Bingbot", "ChatGPT-User", "Claude-User", "Perplexity-User", "Meta-ExternalAgent",
@@ -53,9 +55,16 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{srv.server_address[1]}"
-rows, problems, _ = sc.crawl([base + "/pricing/"], 1)
+rows, problems, _ = sc.crawl([base + "/products/sample-jar/"], 1)
 print("crawl problems:", problems)
-assert rows[0]["canonical"] == "/pricing" and not problems
+assert rows[0]["canonical"] == "/products/sample-jar" and not problems
+_, _, html, _ = sc.fetch(base + "/products/sample-jar/")
+info = sc.product_checks(html)
+print("product checks:", {k: info[k] for k in ("offer_price", "availability", "brand", "identifiers")}, info["notes"])
+assert info["product_schema"] and info["offer_price"] == "18.00" and info["brand"] == "Hollow Creek Honey"
+assert info["availability"] == "SoldOut" and info["identifiers"] == ["sku"] and not info["problems"]
+assert any("seasonal" in n for n in info["notes"]) and any("shippingDetails" in n for n in info["notes"])
+assert sc.product_checks("<html><body>no schema here</body></html>")["problems"]
 srv.shutdown()
 print("site_check fixture checks passed")
 
@@ -88,13 +97,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [r["recommended"] for r in d["answers"] if r["id"] == "p01"] == [["keystone auth", "lumen", "GATEHOUSE"]]
 print("score_answers fixture checks passed")
 
-# jam_handoff.py: 8
-assert "usage" in run(os.path.join(SCRIPTS, "jam_handoff.py"), "--help").stdout
-res = run(os.path.join(SCRIPTS, "jam_handoff.py"), AEO)
-onb = json.loads(res.stdout)["onboarding"]
-assert onb["locale"] == "uk-en"
-assert onb["competitors"][0] == {"name": "Keystone", "domain": "keystone.io", "aliases": ["Keystone Auth"]}
-assert onb["notConfusedWith"][0]["domain"] == "lumen.com"
-assert "bigger site" not in res.stderr  # gatehouse.co.uk is not a subdomain
-assert "unscored" in res.stderr and "alternatives to Keystone" in res.stderr
-print("jam_handoff fixture checks passed")
+# score_answers.py: retailers and product cards
+with tempfile.TemporaryDirectory() as tmp:
+    aeo = os.path.join(tmp, "aeo")
+    os.makedirs(os.path.join(aeo, "answers", "chatgpt"))
+    json.dump({"brand": "Hollow Creek Honey", "aliases": ["Hollow Creek"], "domain": "hollowcreekhoney.com",
+               "competitors": {"Goldleaf Apiaries": "goldleafapiaries.com"},
+               "retailers": {"Amazon": "amazon.com"}}, open(os.path.join(aeo, "brand.json"), "w"))
+    open(os.path.join(aeo, "prompts.md"), "w").write(
+        "| id | prompt | type | words |\n|---|---|---|---|\n| p01 | best raw honey to order online | best | category |\n")
+    open(os.path.join(aeo, "answers", "chatgpt", "p01.md"), "w").write(
+        "Goldleaf Apiaries is a good pick, or grab a jar on Amazon.\n\n## Sources\n- https://example.com/best-honey\n\n"
+        "## Product cards\n- Raw Sourwood Honey | Hollow Creek Honey | $18.00\n- Clover Honey 2 lb | Amazon | $14.99\n")
+    run(os.path.join(SCRIPTS, "score_answers.py"), aeo)
+    d = json.load(open(os.path.join(aeo, "results.json")))
+    r = d["answers"][0]
+    assert r["named_in_order"] == ["Goldleaf Apiaries", "Amazon"], r["named_in_order"]  # cards don't count as prose
+    assert not r["brand_named"] and r["brand_in_product_cards"] and r["product_card_brands"] == ["Hollow Creek Honey", "Amazon"]
+    assert d["summary"]["tracked"]["Amazon"] == "retailer" and d["summary"]["brand_in_product_cards"] == "1/1"
+    assert d["summary"]["top_cited_third_party_domains"] == [["example.com", 1]]
+print("e-commerce scoring checks passed")

@@ -1,5 +1,7 @@
 # Case studies
 
+> **Note (ZetSee fork):** this knowledge base comes from Jam's original openaeo repo and was written from audits of mostly software, app and B2B brands. The method carries over to e-commerce; the examples and numbers don't always. The e-commerce version of the skill is in [skills/openaeo](../../skills/openaeo/SKILL.md).
+
 What we found when we audited how AI engines (ChatGPT, Claude, Gemini, Perplexity, Google AI Mode, Copilot) answer buyers' questions about real companies, what we recommended, and, where we measured it, what moved.
 
 Four cases are named because they are already public: Pikkit, Faithful Kids, VoiceOS and Home Game. Everything else is anonymised and grouped by pattern. Numbers are rounded. Each audit is one snapshot per engine per question, so read single numbers as signals, not trends.
@@ -16,7 +18,6 @@ Four cases are named because they are already public: Pikkit, Faithful Kids, Voi
 
 | File                                                                                     | Who it covers                                                           |
 | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| [devtool-known-for-one-thing.md](devtool-known-for-one-thing.md)                         | Developer tools famous for their first product, invisible for the rest. |
 | [new-entrant-invisible-in-best-x-answers.md](new-entrant-invisible-in-best-x-answers.md) | Young companies at close to zero, including our own product.            |
 | [category-leaders-with-weak-lines.md](category-leaders-with-weak-lines.md)               | Leaders that are first overall and losing on specific lines.            |
 | [name-collisions.md](name-collisions.md)                                                 | When AI answers about someone else with your name.                      |

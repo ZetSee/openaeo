@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Free technical AEO checks for one domain. Standard library only.
+"""Free technical AEO checks for one online store. Standard library only.
 
-Usage: python3 site_check.py example.com [--pricing /pricing] [--out aeo/site-check.json]
+Usage: python3 site_check.py example.com [--product /products/some-product] [--crawl 40] [--out aeo/site-check.json]
+Without --product, the first product page in the sitemap is checked.
 """
 import argparse
 import gzip
@@ -53,11 +54,17 @@ CDN_CAVEAT = ("The CDN test sends each crawler's user agent from your own IP add
               "bot while letting the real one in (common for Googlebot and Bingbot), or let the fake one in "
               "while blocking the real one. Confirm a block in the CDN's bot settings or server logs before fixing it.")
 
-# Crawl sampling: pages buyers and AI care about first, boilerplate pages last.
-KEY_PAGE = re.compile(r"/(pricing|plans?|blogs?|articles|resources|learn|docs?|documentation|guides?|compare|comparisons?|vs|alternatives?|"
-                      r"products?|features?|solutions?|platform|integrations?|use-cases?|customers?)(/|$|-)|-vs-|-alternatives?(/|$)")
-BOILERPLATE = re.compile(r"/(terms|tos|privacy|legal|cookies?|careers|jobs|security|trust|our-team|team|about|about-us|"
-                         r"company|imprint|impressum|gdpr|dpa|accessibility|press|brand|contact)(/|$|[-.])")
+# Crawl sampling: pages shoppers and AI care about first, boilerplate pages last.
+KEY_PAGE = re.compile(r"/(products?|collections?|shop|store|gifts?|blogs?|articles|recipes?|guides?|learn|faq|faqs|"
+                      r"shipping|delivery|reviews?|compare|comparisons?|vs|alternatives?|about|about-us|our-story|story|"
+                      r"wholesale|subscriptions?)(/|$|-)|-vs-|-alternatives?(/|$)")
+BOILERPLATE = re.compile(r"/(terms|tos|privacy|legal|cookies?|careers|jobs|security|trust|our-team|team|"
+                         r"imprint|impressum|gdpr|dpa|accessibility|press|brand|contact|account|cart|checkout|"
+                         r"search|password|policies/terms)(/|$|[-.])")
+PRODUCT_PATH = re.compile(r"/products?/[^/?#]+/?$")
+PLATFORMS = (("shopify", r"cdn\.shopify\.com|Shopify\.theme|myshopify\.com"), ("woocommerce", r"woocommerce"),
+             ("bigcommerce", r"bigcommerce\.com"), ("squarespace", r"squarespace"), ("wix", r"wixstatic|wix\.com"))
+OUT_OF_STOCK = ("outofstock", "soldout", "discontinued")
 
 CTX = ssl.create_default_context()
 
@@ -161,13 +168,109 @@ def page_meta(html):
     return len(text), p.canonical, p.robots
 
 
+def ld_items(html):
+    """Every JSON-LD object on the page, flattened (lists and @graph included)."""
+    p = TextAndMeta()
+    try:
+        p.feed(html)
+    except Exception:
+        pass
+    items = []
+    for blob in p.jsonld:
+        try:
+            stack = [json.loads(blob)]
+        except Exception:
+            continue
+        while stack:
+            item = stack.pop()
+            if isinstance(item, list):
+                stack.extend(item)
+            elif isinstance(item, dict):
+                items.append(item)
+                stack.extend(v for v in item.values() if isinstance(v, (dict, list)))
+    return items
+
+
+def _types(item):
+    t = item.get("@type")
+    return {str(x).lower() for x in (t if isinstance(t, list) else [t]) if x}
+
+
+def _first(items, key):
+    for it in items:
+        v = it.get(key)
+        if v not in (None, "", [], {}):
+            return v
+    return None
+
+
+def product_checks(html):
+    """What a product page tells AI and Google Shopping in its raw HTML and JSON-LD."""
+    text = parse_html(html)[0]
+    items = ld_items(html)
+    products = [i for i in items if "product" in _types(i) or "productgroup" in _types(i)]
+    offers = [i for i in items if _types(i) & {"offer", "aggregateoffer"}]
+    availability = str(_first(offers, "availability") or "")
+    rating = _first(products, "aggregateRating") or next((i for i in items if "aggregaterating" in _types(i)), None)
+    brand = _first(products, "brand")
+    info = {
+        "raw_html_text_chars": len(text),
+        "prices_in_raw_html": re.findall(r"(?:[$€£]\s?\d[\d,.]*|\d[\d,.]*\s?(?:USD|EUR|GBP))", text)[:12],
+        "product_schema": bool(products),
+        "name": _first(products, "name"),
+        "brand": brand.get("name") if isinstance(brand, dict) else brand,
+        "offer_price": _first(offers, "price") or _first(offers, "lowPrice"),
+        "offer_currency": _first(offers, "priceCurrency"),
+        "availability": availability.rsplit("/", 1)[-1] or None,
+        "shipping_details": bool(_first(offers, "shippingDetails") or _first(products, "shippingDetails")),
+        "return_policy": bool(_first(offers, "hasMerchantReturnPolicy") or _first(products, "hasMerchantReturnPolicy")),
+        "rating": ({"value": rating.get("ratingValue"), "count": rating.get("reviewCount") or rating.get("ratingCount")}
+                   if isinstance(rating, dict) else None),
+        "identifiers": sorted(k for k in ("gtin", "gtin8", "gtin12", "gtin13", "gtin14", "mpn", "sku")
+                              if _first(products + offers, k)),
+    }
+    problems, notes = [], []
+    if not products:
+        problems.append("no Product schema (JSON-LD), so AI and Google Shopping have to guess the name, price and availability")
+    else:
+        if not info["offer_price"]:
+            problems.append("Product schema has no offer price")
+        if not info["availability"]:
+            problems.append("Product schema has no availability")
+        elif info["availability"].lower() in OUT_OF_STOCK:
+            notes.append(f"availability is {info['availability']}: engines may say it can't be bought. For a seasonal "
+                         "product, keep the page live and say when it ships (PreOrder or BackOrder with a date) "
+                         "rather than removing or noindexing it")
+        if not info["shipping_details"]:
+            notes.append("no shippingDetails in the offer (shipping cost and delivery time)")
+        if not info["return_policy"]:
+            notes.append("no hasMerchantReturnPolicy in the offer")
+        if not info["rating"]:
+            notes.append("no aggregateRating: if the product has reviews, they aren't in the schema")
+        if not info["brand"]:
+            notes.append("no brand in the Product schema")
+    if not info["prices_in_raw_html"]:
+        problems.append("no price in the raw HTML text (prices that only appear after JavaScript runs can't be quoted)")
+    if len(text) < 300:
+        problems.append(f"only {len(text)} characters of text in the raw HTML")
+    info["problems"], info["notes"] = problems, notes
+    return info
+
+
+def detect_platform(html):
+    for name, pattern in PLATFORMS:
+        if re.search(pattern, html[:300_000], re.I):
+            return name
+    return None
+
+
 def norm(url):
     url = (url or "").split("#")[0].split("?")[0].rstrip("/").lower()
     return re.sub(r"^https?://(www\.)?", "", url)
 
 
 def crawl_order(urls):
-    """Key pages (pricing, blog, docs, comparisons, product) first, then other pages, then legal and
+    """Key pages (products, collections, guides, blog, about) first, then other pages, then legal and
     company boilerplate. Within each tier, take one page per top-level section in turn, shortest first,
     so 300 blog posts don't crowd out the product pages."""
     tiers = ([], [], [])
@@ -257,12 +360,12 @@ def blocked(groups, token, path="/"):
 
 
 def related_hosts(domain, urls):
-    """docs.* and blog.* subdomains of the site seen in the sitemap or homepage links."""
+    """blog.*, shop.* and store.* subdomains of the site seen in the sitemap or homepage links."""
     root = domain.removeprefix("www.")
     found = set()
     for u in urls:
         h = urlparse(u).netloc.lower().split(":")[0]
-        if h.startswith(("docs.", "blog.")) and h.endswith("." + root):
+        if h.startswith(("blog.", "shop.", "store.")) and h.endswith("." + root):
             found.add(h)
     return sorted(found)
 
@@ -339,7 +442,7 @@ def sitemap_info(base, robots_txt):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("domain")
-    ap.add_argument("--pricing", default="/pricing", help="path of the pricing page")
+    ap.add_argument("--product", help="path of one product page to check (default: the first product in the sitemap)")
     ap.add_argument("--crawl", type=int, default=0, help="also check up to N pages from the sitemap")
     ap.add_argument("--out")
     args = ap.parse_args()
@@ -359,6 +462,7 @@ def main():
     report["homepage"] = {"status": status, "final_url": final_url,
                           "raw_html_text_chars": len(text), "schema_types": schema_types,
                           "canonical": canonical}
+    report["platform"] = detect_platform(html) if status == 200 else None
     if status != 200:
         problems.append(f"Homepage returned {status} to a normal browser request.")
     else:
@@ -366,7 +470,7 @@ def main():
             problems.append(f"Homepage raw HTML has only {len(text)} characters of text. "
                             "AI crawlers that don't run JavaScript see an almost empty page.")
         if not schema_types:
-            problems.append("No JSON-LD schema on the homepage (Organization / SoftwareApplication).")
+            problems.append("No JSON-LD schema on the homepage (Organization / OnlineStore / WebSite).")
         if not canonical:
             problems.append("No canonical tag on the homepage.")
 
@@ -376,7 +480,8 @@ def main():
         unreachable.append(f"{base}/robots.txt: {robots_txt.removeprefix('ERROR: ')}")
     robots_txt = robots_txt if r_status == 200 else ""
     groups = robots_rules(robots_txt)
-    key_paths = list(dict.fromkeys(["/", "/blog/", "/docs/", args.pricing]))
+    key_paths = list(dict.fromkeys(["/", "/products/", "/collections/", "/blogs/", "/pages/"] +
+                                   ([args.product] if args.product else [])))
     blocked_paths = check_robots(groups, key_paths)
     report["robots_txt"] = {"status": r_status, "paths_checked": key_paths,
                             "blocked_paths": {t: p for t, p in blocked_paths.items() if p}}
@@ -404,20 +509,6 @@ def main():
     report["llms_txt"] = {"status": l_status, "present": has_llms,
                           "lines": len(l_body.splitlines()) if has_llms else 0}
 
-    # Pricing page
-    p_status, _, p_html, p_url = fetch(base + args.pricing)
-    p_text = parse_html(p_html)[0] if p_status == 200 else ""
-    prices = re.findall(r"(?:[$€£]\s?\d[\d,.]*|\d[\d,.]*\s?(?:USD|EUR|GBP))", p_text)
-    report["pricing_page"] = {"url": p_url, "status": p_status, "raw_html_text_chars": len(p_text),
-                              "prices_in_raw_html": prices[:12]}
-    if p_status == 200 and not prices:
-        problems.append(f"No prices found in the raw HTML of {args.pricing}. If the page shows prices, "
-                        "they're in images or JavaScript, so AI can't quote them.")
-    elif p_status is None:
-        unreachable.append(f"{p_url}: {p_html.removeprefix('ERROR: ')}")
-    elif p_status != 200:
-        problems.append(f"{args.pricing} returned {p_status}. If pricing lives elsewhere, rerun with --pricing <path>.")
-
     # Sitemap
     report["sitemap"], sitemap_urls = sitemap_info(base, robots_txt)
     sm = report["sitemap"]
@@ -431,7 +522,27 @@ def main():
     elif sm["distinct_lastmod_dates"] == 1 and sm["urls_counted"] > 20:
         problems.append("Every sitemap URL has the same last-modified date, so the dates carry no information.")
 
-    # robots.txt on docs.* and blog.* subdomains linked from the sitemap or homepage
+    # Product page: the one given, or the first product in the sitemap
+    product_path = args.product
+    if not product_path:
+        found = next((u for u in sitemap_urls if PRODUCT_PATH.search(urlparse(u).path)), None)
+        product_path = urlparse(found).path if found else None
+    if product_path:
+        pr_status, _, pr_html, pr_url = fetch(base + product_path)
+        if pr_status is None:
+            unreachable.append(f"{pr_url}: {pr_html.removeprefix('ERROR: ')}")
+        elif pr_status != 200:
+            problems.append(f"Product page {product_path} returned {pr_status}.")
+        else:
+            info = product_checks(pr_html)
+            report["product_page"] = {"url": pr_url, **info}
+            problems.extend(f"Product page {product_path}: {p}." for p in info["problems"])
+            if args.product is None:
+                report["product_page"]["picked"] = "first product in the sitemap; rerun with --product to check others"
+    else:
+        problems.append("No product page found in the sitemap. Rerun with --product /path-to-a-product.")
+
+    # robots.txt on blog.*, shop.* and store.* subdomains linked from the sitemap or homepage
     links = [urljoin(final_url, h) for h in re.findall(r"""href\s*=\s*["']([^"']+)""", html)] if status == 200 else []
     report["subdomain_robots_txt"] = {}
     for sub in related_hosts(domain, sitemap_urls + links):
@@ -446,7 +557,7 @@ def main():
 
     if args.crawl:
         same_site = [u for u in sitemap_urls if norm(u).split("/")[0].endswith(domain.removeprefix("www."))]
-        must = [base + "/", base + args.pricing]
+        must = [base + "/"] + ([base + product_path] if product_path else [])
         rows, crawl_problems, crawl_unreachable = crawl(must + [u for u in same_site if norm(u) not in {norm(m) for m in must}], args.crawl)
         report["crawl"] = rows
         problems.extend(crawl_problems)
@@ -463,6 +574,10 @@ def main():
     print("\nProblems found:" if problems else "\nNo problems found by the automatic checks.")
     for p in problems:
         print(" -", p)
+    if report.get("product_page", {}).get("notes"):
+        print("\nProduct page notes (worth fixing, not blockers):")
+        for n in report["product_page"]["notes"]:
+            print(" -", n)
     print("\nCaveat:", CDN_CAVEAT)
     if unreachable:
         print("\nCouldn't fetch these (network errors or timeouts, not site problems; check them with curl or rerun):")

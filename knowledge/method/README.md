@@ -1,5 +1,7 @@
 # Method
 
+> **Note (ZetSee fork):** this knowledge base comes from Jam's original openaeo repo and was written from audits of mostly software, app and B2B brands. The method carries over to e-commerce; the examples and numbers don't always. The e-commerce version of the skill is in [skills/openaeo](../../skills/openaeo/SKILL.md).
+
 How we research, measure and decide what to fix when the goal is getting a product recommended by ChatGPT, Claude, Gemini, Perplexity, Copilot and Google's AI answers. Every rule here came from running audits and an automated tracking pipeline, and most of them came from getting something wrong first.
 
 Everything is doable by hand with a browser, a folder of text files and an AI coding agent. Where we automate a step, the page says how to do the manual version.

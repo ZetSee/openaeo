@@ -1,5 +1,7 @@
 # Playbooks
 
+> **Note (ZetSee fork):** this knowledge base comes from Jam's original openaeo repo and was written from audits of mostly software, app and B2B brands. The method carries over to e-commerce; the examples and numbers don't always. The e-commerce version of the skill is in [skills/openaeo](../../skills/openaeo/SKILL.md).
+
 Reusable how-tos distilled from about 40 AEO audits and the work that followed. Each one is written so a founder can do it with an AI coding agent: steps, checks and examples, no paid tools required.
 
 | File                                                                         | Use it when                                                                                 |
@@ -10,7 +12,6 @@ Reusable how-tos distilled from about 40 AEO audits and the work that followed. 
 | [comparison-and-alternatives-pages.md](comparison-and-alternatives-pages.md) | You are building "X vs Y" or "X alternatives" pages.                                        |
 | [third-party-lists-and-listicles.md](third-party-lists-and-listicles.md)     | Competitors are on the "best X" lists AI cites and you are not.                             |
 | [top-20-roi-pages.md](top-20-roi-pages.md)                                   | You need to pick which 20 pages to build first, with a reason for each.                     |
-| [devtool-playbook.md](devtool-playbook.md)                                   | You sell to developers, and coding agents install from your docs.                           |
 | [audit-report-founders-can-act-on.md](audit-report-founders-can-act-on.md)   | You are writing up an audit or proposal for someone else to act on.                         |
 
 ## Suggested order

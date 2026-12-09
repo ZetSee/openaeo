@@ -3,6 +3,9 @@
 
 Usage: python3 score_answers.py aeo [--answers aeo/answers]
 Reads aeo/brand.json, aeo/prompts.md and aeo/answers/<engine>/<id>.md.
+Competing brands come from "competitors" and stores or marketplaces (Amazon, Walmart...) from "retailers".
+An answer file may end with a "## Product cards" section, one card per line ("- product | merchant | price"):
+names in those cards are counted apart from names in the answer text.
 Writes aeo/results.json (or results-<answers folder>.json with --answers).
 After the first run, fill each answer's "recommended" list by hand (the brands the
 answer actually recommends, in order). Rerunning keeps those lists and adds
@@ -78,6 +81,21 @@ def confusable_terms(entries):
     return [t.strip().lower() for t in terms if t and t.strip()]
 
 
+CARDS_RE = re.compile(r"^##\s*product cards\s*$", re.I | re.M)
+
+
+def split_cards(text):
+    """Return (text without the "## Product cards" section, [card lines])."""
+    m = CARDS_RE.search(text)
+    if not m:
+        return text, []
+    rest = text[m.end():]
+    nxt = re.search(r"^##\s", rest, re.M)
+    section, after = (rest[:nxt.start()], rest[nxt.start():]) if nxt else (rest, "")
+    cards = [ln.lstrip("-*• ").strip() for ln in section.splitlines() if ln.strip().startswith(("-", "*", "•"))]
+    return text[:m.start()] + after, [c for c in cards if c]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("folder", help="the aeo/ folder")
@@ -104,10 +122,13 @@ def main():
 
     me = brand["brand"]
     tracked = {me: {"domain": host(brand.get("domain", "")), "aliases": brand.get("aliases", [])}}
-    for name, val in (brand.get("competitors") or {}).items():
-        # A competitor is "domain" or {"domain": ..., "aliases": [...]}.
-        val = val if isinstance(val, dict) else {"domain": val}
-        tracked[name] = {"domain": host(val.get("domain", "")), "aliases": val.get("aliases", [])}
+    kinds = {me: "brand"}
+    for key, kind in (("competitors", "competitor"), ("retailers", "retailer")):
+        for name, val in (brand.get(key) or {}).items():
+            # A competitor or retailer is "domain" or {"domain": ..., "aliases": [...]}.
+            val = val if isinstance(val, dict) else {"domain": val}
+            tracked[name] = {"domain": host(val.get("domain", "")), "aliases": val.get("aliases", [])}
+            kinds.setdefault(name, kind)
     patterns = {n: [name_pattern(n)] + [name_pattern(a) for a in v["aliases"]] for n, v in tracked.items()}
     own_domain = tracked[me]["domain"]
     not_me = confusable_terms(brand.get("not_confused_with"))
@@ -132,6 +153,13 @@ def main():
                 skipped.append(f"{engine}/{fname}")
                 continue
             text = open(os.path.join(edir, fname), encoding="utf-8", errors="replace").read()
+            # Product cards (shopping carousels) are scored apart from the answer text.
+            text, cards = split_cards(text)
+            card_names = []
+            for card in cards:
+                for name, pats in patterns.items():
+                    if name not in card_names and any(p.search(card) for p in pats):
+                        card_names.append(name)
             # Match names in the prose only: blank out URLs and citation labels, so "loops.so/..." and
             # "(loops.so)" don't count as naming Loops.
             prose = URL_RE.sub(lambda m: " " * len(m.group(0)), text)
@@ -165,6 +193,9 @@ def main():
                 "searched": bool(urls or labels),
                 "mentions_skipped_as_other_product": ignored,
                 "names_no_tracked_brand": not order,
+                "product_cards": cards,
+                "product_card_brands": card_names,
+                "brand_in_product_cards": me in card_names,
                 # Fill by hand: brands this answer recommends, in order. [] means it recommends none.
                 "recommended": kept.get((engine, pid), {}).get("recommended"),
             })
@@ -188,6 +219,12 @@ def main():
     third_party = collections.Counter(d for r in discovery for d in r["cited_domains"]
                                       if not any(owned_by(d, v["domain"]) for v in tracked.values()))
     summary["top_cited_third_party_domains"] = third_party.most_common(15)
+    summary["tracked"] = kinds
+    with_cards = [r for r in discovery if r["product_cards"]]
+    summary["answers_with_product_cards"] = f"{len(with_cards)}/{len(discovery)}"
+    summary["brand_in_product_cards"] = rate(with_cards, "brand_in_product_cards")
+    summary["times_in_product_cards_per_brand"] = dict(
+        collections.Counter(n for r in with_cards for n in r["product_card_brands"]).most_common())
     summary["answers_naming_no_tracked_brand"] = [f"{r['engine']}/{r['id']}" for r in discovery if r["names_no_tracked_brand"]]
 
     # Recommendation numbers, once the "recommended" lists are filled in by hand. Names are matched to
@@ -242,6 +279,9 @@ def main():
           "| own site cited:", summary["own_site_cited"], "| named first:", summary["named_first"])
     print("Times named:", summary["times_named_per_brand"])
     print("Top third-party domains cited:", summary["top_cited_third_party_domains"][:10])
+    if with_cards:
+        print("Answers with product cards:", summary["answers_with_product_cards"], "| brand in cards:",
+              summary["brand_in_product_cards"], "| per brand:", summary["times_in_product_cards_per_brand"])
     if skipped:
         print("Skipped (ids must be p01.. or b01..):", ", ".join(skipped))
     n_ignored = sum(len(r["mentions_skipped_as_other_product"]) for r in rows)
