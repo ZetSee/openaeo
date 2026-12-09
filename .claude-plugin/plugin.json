@@ -1,11 +1,11 @@
 {
   "name": "openaeo",
-  "version": "1.2.1",
-  "description": "OpenAEO: a free AI search (AEO) audit for your product. Finds the questions buyers ask AI, who gets recommended instead of you, what AI gets wrong, and what to fix.",
+  "version": "2.0.0",
+  "description": "OpenAEO for e-commerce: an AI search (AEO) audit for online stores. Finds the questions shoppers ask AI, which brands and retailers get recommended instead, what AI gets wrong about the products, and what to fix.",
   "author": {
-    "name": "Jam",
-    "url": "https://www.spreadjam.com"
+    "name": "ZetSee",
+    "url": "https://github.com/ZetSee"
   },
-  "homepage": "https://github.com/wespreadjam/openaeo",
+  "homepage": "https://github.com/ZetSee/openaeo",
   "license": "MIT"
 }
